@@ -69,6 +69,10 @@ Each test entry includes:
 - **level** — Certification level this test belongs to. See [Certification Level Definitions](certifications.md#certification-level-definitions).
 - **host_changes** *(optional)* — Whether the test can change host configuration.
   - **Important:** Mark this accurately. Tests that set `host_changes = true` can leave the host in a changed state.
+- **min_processor** *(optional)* — Oldest processor generation that supports the feature under test.
+  - Options: `Milan`, `Genoa`, `Bergamo/Siena`, `Turin` (case-insensitive).
+  - Defaults to the manifest's top-level `min_processor` (`"Milan"` for `c3_0`). Set it only when the test needs a newer generation than the rest of the manifest. It may not be older than the manifest's value.
+  - Hosts older than this skip the test, and it is listed as excluded in the log and result files. See [Processor-based test selection](../sev_verify/README.md#processor-based-test-selection).
 
 Add a `[[tests]]` table to that generation's `manifest.toml`. Omit `host_changes` unless the test can change the host. When it can:
 

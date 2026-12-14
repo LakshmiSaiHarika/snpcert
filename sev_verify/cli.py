@@ -15,12 +15,19 @@ from .os_info import update_environment_with_guest_os
 from .models import (
     CertificationDefinition,
     CertificationResult,
+    ExcludedTest,
     StepContext,
     StepResult,
     TestDefinition,
     TestResult,
 )
 from .output import write_json, write_markdown
+from .processor import (
+    HostProcessor,
+    canonical_generation,
+    detect_host_processor,
+    generation_tier,
+)
 from .runner import (
     effective_vm_profile,
     import_test_module,
@@ -86,7 +93,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help="Version filter(s). Accepts: 3.0 (all tests in cert 3.0), "
         "3.0.0 (all level 3.0.0-* tests), 3.0.0-0 (exact level). "
         "Comma-separated lists and repeated -v flags both work. "
-        "If omitted, all cert_tests/*/manifest.toml are used.",
+        "If omitted, all cert_tests/*/manifest.toml are used. Either way, "
+        "tests newer than the host processor generation (min_processor) are excluded.",
     )
     parser.add_argument(
         "--output-dir",
@@ -201,7 +209,51 @@ def _filter_tests(
         tests=filtered,
         all_levels=list(cert.all_levels),  # defensive copy
         max_certification_level=cert.max_certification_level,
+        min_processor=cert.min_processor,
     )
+
+
+def _filter_by_processor(
+    cert: CertificationDefinition, host_cpu: HostProcessor,
+) -> CertificationDefinition:
+    """Return a copy of cert without the tests the host processor cannot run.
+
+    Removed tests are kept in ``excluded_tests`` with the reason, so the
+    console log and result files can say what was left out. Like level
+    filtering, all_levels is preserved: a level with no runnable tests breaks
+    the certification chain rather than being certified by default.
+    """
+    supported: list[TestDefinition] = []
+    excluded: list[ExcludedTest] = []
+    for t in cert.tests:
+        if host_cpu.supports(t.min_processor):
+            supported.append(t)
+        else:
+            excluded.append(ExcludedTest(
+                test=t,
+                reason=f"requires {t.min_processor} or newer, host is {host_cpu.generation}",
+            ))
+
+    if not excluded:
+        return cert
+
+    return CertificationDefinition(
+        version=cert.version,
+        description=cert.description,
+        tests=supported,
+        all_levels=list(cert.all_levels),
+        max_certification_level=cert.max_certification_level,
+        min_processor=cert.min_processor,
+        excluded_tests=excluded,
+    )
+
+
+def _select_tests(
+    manifest_path: Path, level_filters: list[str], host_cpu: HostProcessor,
+) -> CertificationDefinition:
+    """Load a manifest and apply the -v level filters, then the processor filter."""
+    cert = _filter_tests(load_manifest(manifest_path), level_filters)
+    return _filter_by_processor(cert, host_cpu)
 
 
 def load_manifest(toml_path: Path) -> CertificationDefinition:
@@ -224,11 +276,29 @@ def load_manifest(toml_path: Path) -> CertificationDefinition:
     if max_cert_level is not None:
         max_cert_level = str(max_cert_level)
 
+    min_processor = data.get("min_processor")
+    if min_processor is not None:
+        try:
+            min_processor = canonical_generation(str(min_processor))
+        except ValueError as exc:
+            raise ValueError(f"{toml_path}: min_processor: {exc}") from exc
+        # Tests inherit the manifest's minimum, and may only raise it: a test
+        # in a Genoa manifest cannot run on Milan whatever it declares.
+        for t in tests:
+            if t.min_processor is None:
+                t.min_processor = min_processor
+            elif generation_tier(t.min_processor) < generation_tier(min_processor):
+                raise ValueError(
+                    f"{toml_path}: test {t.name!r} has min_processor "
+                    f"{t.min_processor!r}, older than the manifest's {min_processor!r}"
+                )
+
     return CertificationDefinition(
         version=str(data["version"]),
         description=str(data["description"]),
         tests=tests,
         max_certification_level=max_cert_level,
+        min_processor=min_processor,
     )
 
 
@@ -308,18 +378,32 @@ def _section(label: str) -> None:
     _flush(f"{prefix}{'─' * (_LINE_WIDTH - len(prefix))}")
 
 
+def _print_excluded_tests(cert: CertificationDefinition) -> None:
+    """List the tests left out because the host processor lacks their feature."""
+    if not cert.excluded_tests:
+        return
+    _flush("   Excluded (feature not supported by the host processor):")
+    for ex in cert.excluded_tests:
+        level = ex.test.level or cert.version
+        _flush(f"     • {level}  {ex.test.name} — {ex.reason}")
+    _flush("")
+
+
 def _print_host_changes_notice(
-    manifest_entries: list[tuple[Path, list[str]]], allow_host_changes: bool,
+    manifest_entries: list[tuple[Path, list[str]]],
+    allow_host_changes: bool,
+    host_cpu: HostProcessor,
 ) -> None:
     """List selected tests that may change host state, grouped by level.
 
     Sourced from each test's ``host_changes`` manifest flag so the set stays
-    authoritative. Prints nothing when no selected test touches the host.
+    authoritative. Tests excluded for the host processor are not listed, since
+    they will not run. Prints nothing when no selected test touches the host.
     """
     by_level: dict[str, list[str]] = {}
     for manifest_path, level_filters in manifest_entries:
         try:
-            cert = _filter_tests(load_manifest(manifest_path), level_filters)
+            cert = _select_tests(manifest_path, level_filters, host_cpu)
         except ValueError:
             continue  # a malformed manifest surfaces later in the run loop
         for test in cert.tests:
@@ -648,6 +732,7 @@ def execute_certification(
     if cert.max_certification_level:
         _flush(f"   Max certification level: {cert.max_certification_level}")
     _flush("")
+    _print_excluded_tests(cert)
 
     current_level = None
     for test in cert.tests:
@@ -754,6 +839,10 @@ def main(argv: list[str] | None = None) -> int:
         ovmf_path=effective_ovmf,
     )
 
+    # Identify the processor first: it decides which tests are selected.
+    host_cpu = detect_host_processor()
+    environment.update(host_cpu.environment())
+
     cert_dir = Path(__file__).resolve().parent / "cert_tests"
 
     version_filters = _parse_version_filters(args.versions)
@@ -779,9 +868,13 @@ def main(argv: list[str] | None = None) -> int:
         _flush(f"   OVMF:   {environment['ovmf_version']}")
     elif effective_ovmf:
         _flush(f"   OVMF:   {effective_ovmf}")
+    _flush(f"   CPU:    {host_cpu.describe()}")
+    if host_cpu.generation is None:
+        _flush(f"   Warning: {host_cpu.note}; "
+               "processor-based test selection disabled, running all selected tests.")
     _flush("")
 
-    _print_host_changes_notice(manifest_entries, args.allow_host_changes)
+    _print_host_changes_notice(manifest_entries, args.allow_host_changes, host_cpu)
 
     total_tests = 0
     total_passed = 0
@@ -823,9 +916,19 @@ def main(argv: list[str] | None = None) -> int:
 
     # ── Run certifications ───────────────────────────────────────
     cert_results: list[CertificationResult] = []
+    # Certifications with no test the host processor supports. Not run and no
+    # result files written, so nothing is published for them; logged instead.
+    unsupported_certs: list[CertificationDefinition] = []
     for manifest_path, level_filters in manifest_entries:
-        cert = load_manifest(manifest_path)
-        cert = _filter_tests(cert, level_filters)
+        cert = _select_tests(manifest_path, level_filters, host_cpu)
+        if not cert.tests and cert.excluded_tests:
+            _section(f"Certification {cert.version}")
+            _flush(f"   {cert.description}")
+            _flush(f"   Skipped: not supported on {host_cpu.describe()}")
+            _flush("")
+            _print_excluded_tests(cert)
+            unsupported_certs.append(cert)
+            continue
         if not cert.tests:
             levels = ", ".join(level_filters)
             print(f"Warning: no tests match level filter(s) {levels!r} "
@@ -860,6 +963,14 @@ def main(argv: list[str] | None = None) -> int:
         label = f"   Certification {cr.certification.version}:"
         suffix = f" [{badge}]"
         _flush(f"{label}{' ' * max(_LINE_WIDTH - len(label) - len(suffix), 2)}{suffix}")
+    for cert in unsupported_certs:
+        label = f"   Certification {cert.version}:"
+        suffix = f" [not supported on {host_cpu.generation}]"
+        _flush(f"{label}{' ' * max(_LINE_WIDTH - len(label) - len(suffix), 2)}{suffix}")
     _flush("")
 
+    if not cert_results:
+        # Nothing was certified: every selected certification was unsupported
+        # on this processor or matched no level filter.
+        return 1
     return 1 if any(cr.result != "pass" for cr in cert_results) else 0

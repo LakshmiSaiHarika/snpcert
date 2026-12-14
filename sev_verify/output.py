@@ -109,6 +109,21 @@ def write_json(
     if environment:
         doc["environment"] = environment
 
+    if cr.certification.min_processor:
+        doc["min_processor"] = cr.certification.min_processor
+
+    if cr.certification.excluded_tests:
+        doc["excluded_tests"] = [
+            {
+                "name": ex.test.name,
+                "description": ex.test.description,
+                "level": ex.test.level or None,
+                "min_processor": ex.test.min_processor,
+                "reason": ex.reason,
+            }
+            for ex in cr.certification.excluded_tests
+        ]
+
     if unlabeled:
         doc["unlabeled_tests"] = [_test_dict(tr) for tr in unlabeled]
 
@@ -161,6 +176,10 @@ def write_markdown(
             env_lines.append(f"- **Host OS:** {host_os}")
         if environment.get("kernel_version"):
             env_lines.append(f"- **Host kernel:** {environment['kernel_version']}")
+        if environment.get("cpu_model_name"):
+            cpu = environment["cpu_model_name"]
+            generation = environment.get("processor_generation") or "generation unknown"
+            env_lines.append(f"- **Host CPU:** {cpu} ({generation})")
         if environment.get("guest_os_pretty_name"):
             env_lines.append(f"- **Guest OS:** {environment['guest_os_pretty_name']}")
         elif environment.get("guest_os_name"):
@@ -214,6 +233,17 @@ def write_markdown(
             w(f"| {tr.test.name} | {tr.test.description} | {icon} |")
             if tr.result != "pass":
                 failures.append(tr)
+        w("")
+
+    if cr.certification.excluded_tests:
+        w("### Excluded Tests")
+        w("")
+        w("Not run: the host processor does not support the feature under test.")
+        w("")
+        w("| Test | Level | Description | Reason |")
+        w("|------|-------|-------------|--------|")
+        for ex in cr.certification.excluded_tests:
+            w(f"| {ex.test.name} | {ex.test.level or '-'} | {ex.test.description} | {ex.reason} |")
         w("")
 
     if failures:

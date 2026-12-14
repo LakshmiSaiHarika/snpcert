@@ -47,6 +47,7 @@ python3 -m sev_verify /path/to/guest.efi --debug --artifacts-dir /data/sev-artif
    - **`scope`** — `host`, `guest`, or `mixed`. Anything other than `host` causes a `VMProfile` to be built (see step 4).
    - **`level`** — certification level, e.g. `3.0.0-1`. Several tests may share one level. Also selects the artifacts directory (see [Artifacts directory](#artifacts-directory)).
    - **`host_changes`** — set `true` when the test may alter host state that outlives it, such as `snphost commit` advancing the committed TCB floor. Such tests are listed at startup and gated on `--allow-host-changes`. Launching a guest does not count; changing platform configuration does.
+   - **`min_processor`** — oldest processor generation (`Milan`, `Genoa`, `Bergamo/Siena`, `Turin`) that supports the feature under test. Set once at the top of the manifest; a test may set a newer one for itself. See [Processor-based test selection](#processor-based-test-selection).
 
 2. For each test, import its Python module and call `steps()` to get the ordered list of **`BaseStep`** records. Each has a **`kind`** field (`host`, `guest`, `vm_launch`, …). Define steps with **`Step`** either **chained** (``Step(...).host(command=...)``, …) or **in one call** with ``Step.for_host(...)``, ``Step.for_callable(...)``, etc., so your editor shows every required parameter for that shape. Only the fields relevant to ``kind`` may be set; invalid combinations are rejected at construction.
 
@@ -61,6 +62,24 @@ python3 -m sev_verify /path/to/guest.efi --debug --artifacts-dir /data/sev-artif
 5. Execute steps in order. A `vm_launch` step starts QEMU and waits for the vsock agent; `guest` / `guest_pull` communicate with the VM that has been launched. A **`vm_stop`** step calls `stop_vm` and clears the running guest; Later `vm_launch` can start again. Host steps use subprocess. `guest_pull` runs `base64` on the guest and writes decoded bytes to `host_dest`. If the test ends with a guest still running, the harness still tears it down in a `finally` block.
 
 6. Write results to `results/` (or ``--output-dir``).
+
+## Processor-based test selection
+
+Before selecting tests, the harness reads the host CPU from `/proc/cpuinfo` and resolves its generation from the CPUID family/model table in `attestation_report.py` (`SUPPORTED_GENERATIONS`). Generations are ordered by feature tier in `processor.py` (`GENERATION_TIERS`): Milan < Genoa = Bergamo/Siena < Turin.
+
+A test runs only if the host's tier is at least the test's `min_processor`. This applies with or without `-v`, after the level filter. On a Milan host, for example, a test with `min_processor = "Genoa"` is excluded while the Milan tests in the same manifest still run.
+
+Excluded tests are recorded, not silently dropped:
+
+- **Console / `sev-verify.log`** — the `CPU:` header line, an `Excluded` list under each certification with the reason, and `[not supported on <generation>]` in the summary for a certification with no runnable tests.
+- **`cert-<version>.json`** — `environment` gains `cpu_model_name`, `cpu_family`, `cpu_model` and `processor_generation`. An `excluded_tests` array lists each excluded test with its `min_processor` and `reason`.
+- **`cert-<version>.md`** — a **Host CPU** line under Environment and an **Excluded Tests** table.
+
+A certification with no runnable tests on this host is not executed and writes no result files, so nothing is published for it. If no certification runs at all, the exit code is 1.
+
+Excluded tests do not count as passed. A level left with no runnable tests breaks the certified-level chain, the same as a level removed by `-v`.
+
+If the generation cannot be determined (unreadable `/proc/cpuinfo`, non-AMD CPU, or a generation missing from the tables), the harness prints a warning and runs every selected test, as it did before processor-based selection.
 
 ## Artifacts directory
 
@@ -116,6 +135,7 @@ sev_verify/              Harness package
   attestation_report.py  Parse report.bin; TCB layout varies by CPU generation
   cvm_props.py           Measurement + ID block generation shared across tests
   environment.py         Host component versions recorded in the result
+  processor.py           Host CPU generation; decides which tests it supports
   os_info.py             Host and guest OS identity (guest read over vsock)
   output.py              JSON and Markdown result writers
   step_log.py            Debug logging for steps and guest artifacts
@@ -158,7 +178,7 @@ Invoke as `python3 -m sev_verify <path_to_guest> [flags]`. There are no subcomma
 | Argument / flag | Default | Description |
 | --- | --- | --- |
 | `path_to_guest` | *(required)* | Path to the guest image/UKI to test. |
-| `-v`, `--version` | all manifests | Version filter(s). Accepts `3.0` (all tests in cert 3.0), `3.0.0` (all `3.0.0-*` levels), or `3.0.0-0` (exact level). Comma-separated lists and repeated `-v` flags both work. If omitted, every `cert_tests/*/manifest.toml` runs. |
+| `-v`, `--version` | all manifests | Version filter(s). Accepts `3.0` (all tests in cert 3.0), `3.0.0` (all `3.0.0-*` levels), or `3.0.0-0` (exact level). Comma-separated lists and repeated `-v` flags both work. If omitted, every `cert_tests/*/manifest.toml` runs. Either way, tests the host processor does not support are excluded (see [Processor-based test selection](#processor-based-test-selection)). |
 | `-o`, `--output-dir` | `results/` | Directory for JSON and Markdown result files. |
 | `--artifacts-dir DIR` | `./artifacts` | Base directory for per-test artifact folders (see [Artifacts directory](#artifacts-directory)). |
 | `--qemu-binary`, `--qemu PATH` | test `VMProfile`, then `qemu-system-x86_64` | Override the QEMU executable for every test that launches a VM. Path must exist. |

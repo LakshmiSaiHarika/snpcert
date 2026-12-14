@@ -109,7 +109,7 @@ level = "3.0.0-1"
 host_changes = true
 ```
 
-`scope` is `host`, `guest`, or `mixed`. Set `host_changes = true` only if the test can leave the host in a changed state. The rest of the fields are in [Manifest](sev-verify.md#manifest).
+`scope` is `host`, `guest`, or `mixed`. Set `host_changes = true` only if the test can leave the host in a changed state. If the feature needs a newer processor than the rest of the manifest, add `min_processor = "Genoa"` (or `"Turin"`) so older hosts skip the test instead of failing it. The rest of the fields are in [Manifest](sev-verify.md#manifest).
 
 ## Run the test
 

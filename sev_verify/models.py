@@ -7,6 +7,8 @@ from types import ModuleType
 from pathlib import Path
 from typing import Literal, get_args
 
+from .processor import canonical_generation
+
 
 # Certification / failure-handling semantics (unchanged field name: ``type``)
 StepSeverity = Literal["setup", "required", "info"]
@@ -302,6 +304,10 @@ class TestDefinition:
     # are boot-session-only (reset on reboot). Surfaced at startup so operators
     # know which tests can touch the host. See StepContext.allow_host_changes.
     host_changes: bool = False
+    # Oldest processor generation that supports the feature under test, e.g.
+    # "Genoa". Inherited from the manifest's ``min_processor`` when unset.
+    # Hosts older than this skip the test. See sev_verify.processor.
+    min_processor: str | None = None
 
     def __post_init__(self) -> None:
         if not self.name:
@@ -313,10 +319,23 @@ class TestDefinition:
                 f"TestDefinition {self.name!r}: invalid scope {self.scope!r}; "
                 f"expected one of {get_args(Scope)}"
             )
+        if self.min_processor is not None:
+            try:
+                self.min_processor = canonical_generation(self.min_processor)
+            except ValueError as exc:
+                raise ValueError(f"TestDefinition {self.name!r}: {exc}") from exc
 
     @property
     def requires_vm(self) -> bool:
         return self.scope in ("guest", "mixed")
+
+
+@dataclass
+class ExcludedTest:
+    """A manifest test that was not run because the host processor lacks the feature."""
+
+    test: TestDefinition
+    reason: str
 
 
 @dataclass
@@ -331,10 +350,18 @@ class CertificationDefinition:
     # Optional cap on the highest achievable certification level.
     # Tests above this level still run but the final certified level is clamped.
     max_certification_level: str | None = None
+    # Oldest processor generation that supports every test in the manifest.
+    # Tests may raise this for themselves but not lower it.
+    min_processor: str | None = None
+    # Tests left out because the host processor does not support them
+    # (populated by the CLI's processor filter, reported in the results).
+    excluded_tests: list[ExcludedTest] = field(default_factory=list)
 
     def __post_init__(self) -> None:
         if not self.version:
             raise ValueError("CertificationDefinition.version must not be empty")
+        if self.min_processor is not None:
+            self.min_processor = canonical_generation(self.min_processor)
         # Auto-populate all_levels from tests if not explicitly provided.
         if not self.all_levels and self.tests:
             seen: set[str] = set()
