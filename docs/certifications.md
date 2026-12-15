@@ -2,6 +2,11 @@ Table headers describe the hardware on which the certification test was run.
 Tables build upon the previous generation to include testing for backwards
 compatibility of past hardware features.
 
+The test harness detects the host processor and runs only the tests its
+generation supports, so an older host is never certified against features it
+does not have. See
+[Processor-based test selection](../sev_verify/README.md#processor-based-test-selection).
+
 # Contents
 - [Certification Levels by Hardware](#certification-levels-by-hardware)
 - [Certification Level Definitions](#certification-level-definitions)

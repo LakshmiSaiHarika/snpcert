@@ -36,6 +36,18 @@ Certification JSON and Markdown output:
 ls -la /root/results/
 ```
 
+#### Tests excluded or a certification skipped
+
+`sev-verify` skips tests that need a newer processor than the host (see [Processor-based test selection](../sev_verify/README.md#processor-based-test-selection)). To see what was detected and skipped:
+
+```bash
+journalctl -u sev-verify.service | grep -E 'CPU:|Warning:|Excluded|•|not supported'
+```
+
+- **`Excluded` list under a certification** — these tests set a `min_processor` newer than the host. This is expected. Run them on a newer host.
+- **`Skipped: not supported on ...`** — no test in that certification can run on this host. No result files are written for it, so nothing is published. If no certification runs, `sev-verify` exits with 1.
+- **`(generation unknown)` with a `Warning:`** — the harness could not identify the CPU, so it runs every selected test. If the host is a supported AMD EPYC, add its generation to the harness (see [Adding a processor generation](../sev_verify/README.md#adding-a-processor-generation)).
+
 ### Stop
 
 ```bash

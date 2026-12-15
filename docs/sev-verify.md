@@ -26,13 +26,15 @@ New tests always belong under the `sev_verify/cert_tests` directory. Anything el
 
 Each certificate generation has its own folder (`c3_0`, `c3_1`, `c4_0`, `c4_1`, `c5_0`). Each generation corresponds to the minimum AMD EPYC generation that supports the features being tested:
 
-| Certificate location | Certificate generation | AMD EPYC CPU |
-| -------- | -------- | -------- |
-| c3_0 | 3.0 | AMD EPYC 7003 |
-| c3_1 | 3.1 | AMD EPYC 9004 |
-| c4_0 | 4.0 | AMD EPYC 8005 |
-| c4_1 | 4.1 | AMD EPYC 9005 |
-| c5_0 | 5.0 | AMD EPYC 9006 |
+| Certificate location | Certificate generation | AMD EPYC CPU | Manifest `min_processor` |
+| -------- | -------- | -------- | -------- |
+| c3_0 | 3.0 | AMD EPYC 7003 | `Milan` |
+| c3_1 | 3.1 | AMD EPYC 9004 | `Genoa` |
+| c4_0 | 4.0 | AMD EPYC 8005 | *not yet defined* |
+| c4_1 | 4.1 | AMD EPYC 9005 | `Turin` |
+| c5_0 | 5.0 | AMD EPYC 9006 | *not yet defined* |
+
+The manifest's `min_processor` makes the harness skip that generation's tests on older hosts (see [Manifest](#manifest)). Generations marked *not yet defined* must be added to the harness before a manifest can name them. See [Adding a processor generation](../sev_verify/README.md#adding-a-processor-generation).
 
 Under each certificate folder there is a `manifest.toml` file and several subfolders that correspond to the certification levels for that processor generation.
 
@@ -55,6 +57,20 @@ The harness does not run these modules on its own. A helper runs only when a tes
 Start with the manifest. Add the new test entry there first, at the newest available certificate level. **Do not add tests to older certificate levels.**
 
 New certificate levels are added by the maintainers when it is time to release a new level.
+
+The top of each manifest holds fields that apply to the whole certificate generation:
+
+- **version** — Certificate generation, e.g. `"3.0"`. Used by `-v` and in the result file names (`cert-3.0.json`).
+- **description** — One-line summary shown in the console and result files.
+- **max_certification_level** *(optional)* — Highest level this generation can certify. Tests above it still run, but the certified level is capped.
+- **min_processor** *(optional)* — Oldest processor generation that supports every test in the manifest. It is the default for each test's `min_processor`. If omitted, tests run on any host unless they set their own.
+
+```toml
+version = "3.0"
+description = "SEV 3.0 Tests (AMD EPYC 7003+)"
+max_certification_level = "3.0.0-1"
+min_processor = "Milan"
+```
 
 Each test entry includes:
 
@@ -87,6 +103,18 @@ host_changes = true
 ```
 
 The module file for that entry is `sev_verify/cert_tests/c3_0/c3_0_0_1/my_new_test.py`.
+
+If the test needs a newer processor than the rest of the manifest, set `min_processor` on the entry. In the `c3_0` manifest (`min_processor = "Milan"`), this test runs on Genoa, Bergamo/Siena, and Turin hosts and is listed as excluded on Milan:
+
+```toml
+[[tests]]
+name = "my-genoa-feature"
+description = "Verify a feature introduced with Zen 4"
+module = "cert_tests.c3_0.c3_0_0_1.my_genoa_feature"
+scope = "mixed"
+level = "3.0.0-1"
+min_processor = "Genoa"
+```
 
 ## Steps
 

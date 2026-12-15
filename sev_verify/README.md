@@ -49,6 +49,8 @@ python3 -m sev_verify /path/to/guest.efi --debug --artifacts-dir /data/sev-artif
    - **`host_changes`** — set `true` when the test may alter host state that outlives it, such as `snphost commit` advancing the committed TCB floor. Such tests are listed at startup and gated on `--allow-host-changes`. Launching a guest does not count; changing platform configuration does.
    - **`min_processor`** — oldest processor generation (`Milan`, `Genoa`, `Bergamo/Siena`, `Turin`) that supports the feature under test. Set once at the top of the manifest; a test may set a newer one for itself. See [Processor-based test selection](#processor-based-test-selection).
 
+   The `-v` filters pick which tests are selected, then tests the host processor does not support are removed (see [Processor-based test selection](#processor-based-test-selection)).
+
 2. For each test, import its Python module and call `steps()` to get the ordered list of **`BaseStep`** records. Each has a **`kind`** field (`host`, `guest`, `vm_launch`, …). Define steps with **`Step`** either **chained** (``Step(...).host(command=...)``, …) or **in one call** with ``Step.for_host(...)``, ``Step.for_callable(...)``, etc., so your editor shows every required parameter for that shape. Only the fields relevant to ``kind`` may be set; invalid combinations are rejected at construction.
 
    - **`type`** — certification semantics: `setup` (failure skips remaining steps), `required`, or `info`.
@@ -72,14 +74,59 @@ A test runs only if the host's tier is at least the test's `min_processor`. This
 Excluded tests are recorded, not silently dropped:
 
 - **Console / `sev-verify.log`** — the `CPU:` header line, an `Excluded` list under each certification with the reason, and `[not supported on <generation>]` in the summary for a certification with no runnable tests.
-- **`cert-<version>.json`** — `environment` gains `cpu_model_name`, `cpu_family`, `cpu_model` and `processor_generation`. An `excluded_tests` array lists each excluded test with its `min_processor` and `reason`.
+- **`cert-<version>.json`** — `environment` gains `cpu_model_name`, `cpu_family`, `cpu_model` and `processor_generation`. A top-level `min_processor` records the manifest's minimum, and an `excluded_tests` array lists each excluded test with its `min_processor` and `reason`.
 - **`cert-<version>.md`** — a **Host CPU** line under Environment and an **Excluded Tests** table.
+
+For example, on a Milan host running a manifest with `min_processor = "Milan"` and one test that sets `min_processor = "Genoa"`, the console shows:
+
+```
+   CPU:    AMD EPYC 7763 64-Core Processor (Milan)
+...
+   Excluded (feature not supported by the host processor):
+     • 3.0.0-1  my-genoa-feature — requires Genoa or newer, host is Milan
+```
+
+and `cert-3.0.json` contains:
+
+```json
+"environment": {
+  "cpu_model_name": "AMD EPYC 7763 64-Core Processor",
+  "cpu_family": "0x19",
+  "cpu_model": "0x01",
+  "processor_generation": "Milan"
+},
+"min_processor": "Milan",
+"excluded_tests": [
+  {
+    "name": "my-genoa-feature",
+    "description": "Feature that needs Zen 4",
+    "level": "3.0.0-1",
+    "min_processor": "Genoa",
+    "reason": "requires Genoa or newer, host is Milan"
+  }
+]
+```
 
 A certification with no runnable tests on this host is not executed and writes no result files, so nothing is published for it. If no certification runs at all, the exit code is 1.
 
 Excluded tests do not count as passed. A level left with no runnable tests breaks the certified-level chain, the same as a level removed by `-v`.
 
-If the generation cannot be determined (unreadable `/proc/cpuinfo`, non-AMD CPU, or a generation missing from the tables), the harness prints a warning and runs every selected test, as it did before processor-based selection.
+If the generation cannot be determined (unreadable `/proc/cpuinfo`, non-AMD CPU, or a generation missing from the tables), the harness prints a warning and runs every selected test, as it did before processor-based selection:
+
+```
+   CPU:    <model name> (generation unknown)
+   Warning: <reason>; processor-based test selection disabled, running all selected tests.
+```
+
+### Adding a processor generation
+
+A manifest can only name a generation the harness knows. To add one (for example the EPYC 8005 or 9006 for the `c4_0` and `c5_0` manifests):
+
+1. Add its CPUID family and model range to `SUPPORTED_GENERATIONS` in `attestation_report.py`, with the attestation report TCB layout it uses.
+2. Add the same name to `GENERATION_TIERS` in `processor.py`. Give it the tier of the other generations on the same core, or a new tier above the generations it is a superset of.
+3. Set `min_processor` to that name in the manifest for the generation.
+
+A generation in `SUPPORTED_GENERATIONS` but missing from `GENERATION_TIERS` is treated as unknown, so the harness warns and runs every selected test on it.
 
 ## Artifacts directory
 

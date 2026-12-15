@@ -127,6 +127,8 @@ Pin QEMU and OVMF when the host defaults are not the firmware under test:
 python3 -m sev_verify /path/to/guest.efi --qemu-binary /opt/qemu/bin/qemu-system-x86_64 --ovmf /usr/share/ovmf/OVMF.amdsev.fd -v 3.0.0-1
 ```
 
+Run it on a host at least as new as the test's `min_processor`. On an older host the test does not run. The console lists it under `Excluded` and the result files list it under `excluded_tests`. Check the `CPU:` line at the top of the output to see which generation the harness detected.
+
 `--qemu` is a short form of `--qemu-binary`. If the manifest sets `host_changes = true`, also pass `--allow-host-changes`. Results go under `results/`. Per-test files go under `./artifacts`. The full flag list is in the [`sev_verify` README](../sev_verify/README.md).
 
 ## Templates
