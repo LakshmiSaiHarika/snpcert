@@ -23,3 +23,7 @@ images/.tags
 
 results/
 artifacts/
+
+# Project-local mkosi (.claude/skills/setup-mkosi)
+/.mkosi/
+/.mkosi-env
