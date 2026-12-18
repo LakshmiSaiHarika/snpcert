@@ -76,7 +76,7 @@ make -C images versions          # resolves component tags into images/.tags
 | `Unknown setting` / config parse errors | The wrong mkosi is running. Check `command -v mkosi` and re-run `check-mkosi.sh`. |
 | `SNPGUEST_TAG ... unset` from `mkosi.build` | mkosi ran without `--env-file=../.tags`. Use the `make` targets, or run `make -C images versions` first. |
 | `setup-mkosi.sh`: "has local changes" | Someone edited `.mkosi/`. Ask before discarding (`git -C .mkosi status`). |
-| Leftover `tools/`, `mkosi.tools/` in an image dir | These are tools-tree caches and safe to remove (`chmod -R u+w` first). `make -C images clean-<image>` handles the build output. |
+| Leftover `tools/`, `mkosi.tools/` in an image dir | These are tools-tree caches and safe to remove. Use the `clean-mkosi` skill (`clean-mkosi.sh --tools`), which also removes build output. |
 
 ## Report back
 
