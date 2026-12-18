@@ -218,11 +218,18 @@ def config_set_lower_bootloader(ctx: StepContext) -> StepHandlerResult:
             stderr="Cannot run test: Platform Boot Loader TCB is 0; nothing to lower.",
         )
 
-    # Positional args: bootloader tee snp-fw microcode mask-chip [fmc].
-    # FMC is null on pre-Turin parts and must be omitted from the args list.
-    args = [tool_path("snphost"), "config", "set", str(bl - 1), str(tee), str(snp), str(ucode), "0"]
+    # snphost >= v0.10.0 takes named flags (positional args were removed).
+    # FMC is null on pre-Turin parts, where snphost rejects --fmc, so omit it.
+    args = [
+        tool_path("snphost"), "config", "set",
+        "--bootloader", str(bl - 1),
+        "--tee", str(tee),
+        "--snp-fw", str(snp),
+        "--microcode", str(ucode),
+        "--mask-chip", "0",
+    ]
     if fmc is not None:
-        args.append(str(int(fmc)))
+        args += ["--fmc", str(int(fmc))]
 
     try:
         proc = subprocess.run(args, capture_output=True, text=True, timeout=30)
