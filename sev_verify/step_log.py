@@ -22,6 +22,7 @@ class StepLogger:
     - qemu-boot.log: Guest serial console output (dmesg logs)
     - qemu-error.log: QEMU stderr output for debugging launch failures
     - guest-journal.log: Guest journald logs (pulled via vsock before vm_stop)
+    - snpguest-ok.json: ``snpguest ok -o json`` output (run in the guest after vm_launch)
     """
 
     def __init__(self, artifact_dir: Path) -> None:
@@ -74,6 +75,19 @@ class StepLogger:
             else:
                 f.write("(no journal output captured)\n")
 
+    def write_snpguest_ok_json(self, output: str) -> None:
+        """Write ``snpguest ok -o json`` output to snpguest-ok.json in the guest directory.
+
+        Written verbatim (no header) so the file stays valid JSON.
+        """
+        if self._current_guest_dir is None:
+            return
+        ok_json = self._current_guest_dir / "snpguest-ok.json"
+        with open(ok_json, "w") as f:
+            f.write(output)
+            if not output.endswith("\n"):
+                f.write("\n")
+
     def _write_step_entry(
         self,
         f: TextIO,
@@ -107,6 +121,10 @@ class StepLogger:
             f.write(f"Pull: {step.guest_src} (guest) -> {step.host_dest} (host)\n")
             if result.command:
                 f.write(f"Command: {result.command}\n")
+        elif step.kind == "guest_push":
+            if guest_id:
+                f.write(f"Guest ID: {guest_id}\n")
+            f.write(f"Push: {step.host_src} (host) -> {step.guest_dest} (guest)\n")
         elif step.kind == "vm_launch":
             if guest_id:
                 f.write(f"Guest ID: {guest_id}\n")
@@ -150,7 +168,7 @@ class StepLogger:
         """Log a step to the main log and optionally to a guest-specific log.
 
         When a guest_id is provided (typically for vm_launch, guest, guest_pull,
-        and vm_stop steps), the step is also logged to <guest_id>/steps.log.
+        guest_push, and vm_stop steps), the step is also logged to <guest_id>/steps.log.
 
         For vm_launch steps, creates qemu-command.log with the full QEMU command line.
         QEMU writes qemu-boot.log and qemu-error.log directly to the guest directory.
@@ -163,7 +181,7 @@ class StepLogger:
             # Write QEMU command log at launch time
             if command:
                 self._write_qemu_command_log(command)
-        elif step.kind in ("guest", "guest_pull") and guest_id and self._current_guest_id != guest_id:
+        elif step.kind in ("guest", "guest_pull", "guest_push") and guest_id and self._current_guest_id != guest_id:
             # Update guest context if it changed (e.g., switching between multiple guests)
             self._set_guest_context(guest_id)
         elif step.kind == "vm_stop":

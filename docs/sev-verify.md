@@ -96,7 +96,7 @@ In your test module, define a `steps()` function that returns a list of `BaseSte
 
 `Step.for_host(...)` builds a **host** step (`kind="host"`). Choose the factory that matches how the step should run: `Step.for_<kind>(...)`.
 
-There are six step kinds, each for a different role in a test.
+There are seven step kinds, each for a different role in a test.
 
 ### Common
 
@@ -277,6 +277,31 @@ Step.for_host(
     type="info",
     command='ls -l "$SEV_VERIFY_ARTIFACT_DIR/report.bin"',
     timeout=30,
+),
+```
+
+### Guest-push step
+
+Factory: `Step.for_guest_push(...)`.
+
+A guest-push step copies a file from the host to the guest. A running guest is required (see Guest step). The file is sent over vsock as base64, checked against its SHA-256 on the guest, and then moved into place, replacing any existing file. It keeps the host file's permission bits.
+
+Kind-specific parameters:
+
+- **host_src** — Path of the file on the host.
+- **guest_dest** — Destination path on the guest. Missing parent directories are created.
+
+With `--snpguest-path`, the harness itself adds a guest-push step after every `vm_launch` that expects the guest to boot. It replaces the guest's `/usr/local/bin/snpguest` with that binary.
+
+Example:
+
+```python
+Step.for_guest_push(
+    name="Copy helper into guest",
+    type="setup",
+    host_src="/opt/tools/helper",
+    guest_dest="/usr/local/bin/helper",
+    timeout=120,
 ),
 ```
 

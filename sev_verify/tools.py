@@ -7,9 +7,11 @@ the shell / ``execvp`` resolves it from ``PATH`` as before. ``--snphost-path`` /
 pin an explicit binary instead, e.g. to try a new release before bumping the
 tag in ``versions.env``.
 
-Scope: host only. Guest steps (``Step.for_guest``, ``run_guest_command``) run
-the ``snpguest`` baked into the guest image; the vsock agent cannot receive
-files, so an override is never pushed into the guest.
+Guest steps (``Step.for_guest``, ``run_guest_command``) run the ``snpguest``
+inside the guest. When ``--snpguest-path`` is set, the harness adds a
+``guest_push`` step after each ``vm_launch`` that copies the override over the
+guest's ``snpguest`` (see :func:`sev_verify.cli.execute_test`), so both sides
+run the same binary. ``--snphost-path`` is host only.
 
 Usage in test modules::
 

@@ -43,7 +43,7 @@ def steps() -> list[BaseStep]:
     ]
 ```
 
-`Step.for_host(...)` is a host step. There are six step kinds (`host`, `guest`, `vm_launch`, `vm_stop`, `guest_pull`, `callable`). See [Steps](sev-verify.md#steps) in the reference.
+`Step.for_host(...)` is a host step. There are seven step kinds (`host`, `guest`, `vm_launch`, `vm_stop`, `guest_pull`, `guest_push`, `callable`). See [Steps](sev-verify.md#steps) in the reference.
 
 ## VM profile
 
@@ -127,7 +127,7 @@ Pin QEMU and OVMF when the host defaults are not the firmware under test:
 python3 -m sev_verify /path/to/guest.efi --qemu-binary /opt/qemu/bin/qemu-system-x86_64 --ovmf /usr/share/ovmf/OVMF.amdsev.fd -v 3.0.0-1
 ```
 
-To try a different `snphost` / `snpguest` build on the host, pass `--snphost-path` / `--snpguest-path` (commands you write for host steps and handlers must go through `sev_verify.tools`; see the [`sev_verify` README](../sev_verify/README.md#overriding-snphost--snpguest)). Guest steps always use the guest image's `snpguest`.
+To try a different `snphost` / `snpguest` build on the host, pass `--snphost-path` / `--snpguest-path` (commands you write for host steps and handlers must go through `sev_verify.tools`; see the [`sev_verify` README](../sev_verify/README.md#overriding-snphost--snpguest)). With `--snpguest-path`, the harness also copies the binary into each guest right after launch, so guest steps use it too.
 
 `--qemu` is a short form of `--qemu-binary`. If the manifest sets `host_changes = true`, also pass `--allow-host-changes`. Results go under `results/`. Per-test files go under `./artifacts`. The full flag list is in the [`sev_verify` README](../sev_verify/README.md).
 

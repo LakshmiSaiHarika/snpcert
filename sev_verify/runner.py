@@ -14,7 +14,12 @@ from dataclasses import replace
 
 from concurrent.futures import ThreadPoolExecutor, TimeoutError as FuturesTimeoutError
 
-from .guest_vsock import GuestVsockError, pull_guest_file_to_host, run_guest_command
+from .guest_vsock import (
+    GuestVsockError,
+    pull_guest_file_to_host,
+    push_host_file_to_guest,
+    run_guest_command,
+)
 from .models import (
     BaseStep,
     StepContext,
@@ -317,6 +322,35 @@ def run_guest_pull_step(
         result="pass" if passed else "fail",
         exit_code=0,
         stdout=f"Pulled {step.guest_src} -> {host_path}",
+        duration_ms=duration_ms,
+    )
+
+
+def run_guest_push_step(step: BaseStep, profile: VMProfile) -> StepResult:
+    """Copy ``step.host_src`` from the host to ``step.guest_dest`` on the guest."""
+    start = time.monotonic()
+    try:
+        push_host_file_to_guest(
+            profile,
+            Path(step.host_src),
+            step.guest_dest,
+            timeout=float(step.timeout),
+        )
+    except (GuestVsockError, OSError) as exc:
+        duration_ms = int((time.monotonic() - start) * 1000)
+        return StepResult(
+            step=step,
+            result="error",
+            stderr=str(exc),
+            duration_ms=duration_ms,
+        )
+    duration_ms = int((time.monotonic() - start) * 1000)
+    passed = _check_expected_values(step, 0, "")
+    return StepResult(
+        step=step,
+        result="pass" if passed else "fail",
+        exit_code=0,
+        stdout=f"Pushed {step.host_src} -> {step.guest_dest}",
         duration_ms=duration_ms,
     )
 

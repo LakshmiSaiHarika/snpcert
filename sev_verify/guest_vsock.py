@@ -10,13 +10,14 @@ from __future__ import annotations
 
 import base64
 import binascii
+import hashlib
 import json
 import re
 import shlex
 import socket
 import subprocess
 import time
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Any
 from dataclasses import dataclass
 
@@ -268,6 +269,79 @@ def pull_guest_file_to_host(
     host_path = Path(host_path)
     host_path.parent.mkdir(parents=True, exist_ok=True)
     host_path.write_bytes(data)
+
+
+#: Base64 characters sent per request by :func:`push_host_file_to_guest`. The
+#: guest agent reads a request with a single ``recv`` of at most 64 KiB, so a
+#: request must stay well below that. Must be a multiple of 4 so each chunk
+#: decodes on its own.
+_PUSH_CHUNK_CHARS = 48 * 1024
+#: Attempts per request before :func:`push_host_file_to_guest` gives up. vsock
+#: may hand the agent a request in pieces; it then rejects it as invalid JSON
+#: without running anything, so resending is safe.
+_PUSH_ATTEMPTS = 5
+_AGENT_INVALID_REQUEST = "invalid JSON request"
+
+
+def _run_push_command(profile: VMProfile, command: str, timeout: float) -> GuestCommandResult:
+    """Run one :func:`push_host_file_to_guest` command, resending rejected requests."""
+    for _ in range(_PUSH_ATTEMPTS - 1):
+        gcr = run_guest_command(profile, command, timeout=timeout)
+        if gcr.stderr != _AGENT_INVALID_REQUEST:
+            return gcr
+    return run_guest_command(profile, command, timeout=timeout)
+
+
+def push_host_file_to_guest(
+    profile: VMProfile,
+    host_path: Path,
+    guest_path: str,
+    *,
+    timeout: float | None = None,
+) -> None:
+    """
+    Copy ``host_path`` to ``guest_path`` on the guest over the cmd channel.
+
+    The agent only runs shell commands, so the file is sent as base64 in
+    chunks, each decoded on the guest and appended to a temporary file. Only
+    the decoded bytes are stored, as the guest root filesystem is small. The
+    temporary file is then checked against the host file's SHA-256 and renamed
+    over ``guest_path``. The rename is atomic, so replacing a binary the guest
+    may be executing is safe. The host file's permission bits are kept.
+    """
+    host_path = Path(host_path)
+    data = host_path.read_bytes()
+    digest = hashlib.sha256(data).hexdigest()
+    mode = host_path.stat().st_mode & 0o7777
+    encoded = base64.b64encode(data).decode("ascii")
+
+    run_timeout = timeout if timeout is not None else profile.vsock_command_timeout
+    dest = shlex.quote(guest_path)
+    tmp = shlex.quote(f"{guest_path}.sev-verify.tmp")
+    parent = shlex.quote(str(PurePosixPath(guest_path).parent))
+
+    commands = [f"mkdir -p {parent} && : > {tmp}"]
+    commands += [
+        f"printf %s {shlex.quote(encoded[i:i + _PUSH_CHUNK_CHARS])} | base64 -d >> {tmp}"
+        for i in range(0, len(encoded), _PUSH_CHUNK_CHARS)
+    ]
+    commands.append(
+        f"{{ echo {shlex.quote(f'{digest}  {tmp}')} | sha256sum -c --quiet -"
+        f" && chmod {mode:o} {tmp} && mv -f {tmp} {dest}; }}"
+        f"; rc=$?; rm -f {tmp}; exit $rc"
+    )
+
+    for command in commands:
+        gcr = _run_push_command(profile, command, run_timeout)
+        if not gcr.ok:
+            try:
+                run_guest_command(profile, f"rm -f {tmp}", timeout=run_timeout)
+            except GuestVsockError:
+                pass
+            raise GuestVsockError(
+                f"Pushing {host_path} to guest {guest_path!r} failed with exit "
+                f"{gcr.exit_code}: {gcr.stderr.strip() or gcr.stdout.strip()}"
+            )
 
 
 def fetch_guest_journal(

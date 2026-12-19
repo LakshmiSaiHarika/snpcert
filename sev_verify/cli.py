@@ -14,8 +14,10 @@ from .environment import detect_environment
 from .processor import CpuidReadError, identify_host_processor
 from .os_info import update_environment_with_guest_os
 from .models import (
+    BaseStep,
     CertificationDefinition,
     CertificationResult,
+    Step,
     StepContext,
     StepResult,
     TestDefinition,
@@ -28,6 +30,7 @@ from .runner import (
     invoke_steps,
     run_callable_step,
     run_guest_pull_step,
+    run_guest_push_step,
     run_guest_step,
     run_step,
     run_vm_launch_step,
@@ -35,7 +38,7 @@ from .runner import (
     test_artifact_dir,
 )
 from .step_log import StepLogger
-from .tools import SNPGUEST, SNPHOST, configure_tools, is_overridden
+from .tools import SNPGUEST, SNPHOST, configure_tools, is_overridden, tool_path
 from .vm_profile import (
     DEFAULT_QEMU_BINARY,
     find_ovmf_path,
@@ -46,6 +49,45 @@ from .vm_profile import (
 from .guest_vsock import fetch_guest_journal, GuestVsockError
 
 _LINE_WIDTH = 80
+
+#: Run in the guest after every successful vm_launch when --debug is enabled
+#: (after the snpguest push when --snpguest-path is set).
+#: Its output is saved to <guest_id>/snpguest-ok.json; it never affects the test result.
+_SNPGUEST_OK_STEP = Step.for_guest(
+    name="snpguest ok",
+    type="info",
+    command="snpguest ok -o json",
+    timeout=30,
+)
+
+#: Where guest images install snpguest (modules/build/common/snpguest). It is
+#: also ahead of /usr/bin on PATH, so a binary placed here wins either way.
+_GUEST_SNPGUEST_PATH = "/usr/local/bin/snpguest"
+
+
+def _snpguest_push_step() -> BaseStep:
+    """Step that replaces the guest's snpguest with the ``--snpguest-path`` binary."""
+    return Step.for_guest_push(
+        name="Replace guest snpguest with --snpguest-path binary",
+        type="setup",
+        host_src=tool_path(SNPGUEST),
+        guest_dest=_GUEST_SNPGUEST_PATH,
+        timeout=120,
+    )
+
+
+def _insert_after_launches(steps: list[BaseStep], extra: BaseStep) -> list[BaseStep]:
+    """Return ``steps`` with ``extra`` after every vm_launch expected to boot the guest.
+
+    Launches expected to be refused (any expected_result other than
+    ``exit_code:0``) leave no guest to act on, so nothing is added after them.
+    """
+    result: list[BaseStep] = []
+    for step in steps:
+        result.append(step)
+        if step.kind == "vm_launch" and step.expected_result == "exit_code:0":
+            result.append(extra)
+    return result
 
 
 def _load_test_entries(toml_path: Path, data: dict) -> list[TestDefinition]:
@@ -138,7 +180,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         default=None,
         metavar="PATH",
         help="Use this snpguest binary for all host-side invocations instead of the one on PATH "
-        "(must exist and be executable). Guest-side steps still use the snpguest in the guest image",
+        "(must exist and be executable). It is also copied over the guest's snpguest after "
+        "every VM launch, so guest-side steps use it too",
     )
     parser.add_argument(
         "--allow-host-changes",
@@ -510,6 +553,12 @@ def execute_test(
                 started_at=started_at, completed_at=datetime.now(timezone.utc).isoformat(),
             )
 
+        # With --snpguest-path, guest steps must run the same snpguest as the host
+        snpguest_push: BaseStep | None = None
+        if is_overridden(SNPGUEST):
+            snpguest_push = _snpguest_push_step()
+            steps = _insert_after_launches(steps, snpguest_push)
+
         overall = "pass"
         total_steps = len(steps)
 
@@ -523,6 +572,7 @@ def execute_test(
             # e.g. generate_id_block setting id_block/id_auth/policy.
             profile = ctx.profile
             ctx.launch = launch
+            snpguest_ok_result: StepResult | None = None
 
             if _IS_TTY:
                 connector = "└─" if is_last else "├─"
@@ -563,6 +613,10 @@ def execute_test(
                     launch = new_launch
                     if launch is not None and launch.ok and environment is not None:
                         update_environment_with_guest_os(environment, launch.profile)
+                    # Capture the guest's view of SNP support right after launch (debug only).
+                    # With --snpguest-path this waits for the snpguest push instead.
+                    if debug and launch is not None and launch.ok and snpguest_push is None:
+                        snpguest_ok_result = run_guest_step(_SNPGUEST_OK_STEP, launch.profile)
             elif step.kind == "vm_stop":
                 stopped_launch: VMLaunchResult | None = None
                 guest_journal_output: str | None = None
@@ -583,7 +637,7 @@ def execute_test(
                         launch = None
             elif step.kind == "host":
                 sr = run_step(step, guest_path, artifact_dir)
-            elif step.kind in ("guest", "guest_pull"):
+            elif step.kind in ("guest", "guest_pull", "guest_push"):
                 if profile is None:
                     sr = StepResult(
                         step=step,
@@ -612,6 +666,10 @@ def execute_test(
                         )
                     elif launch is not None and step.kind == "guest":
                         sr = run_guest_step(step, launch.profile)
+                    elif launch is not None and step.kind == "guest_push":
+                        sr = run_guest_push_step(step, launch.profile)
+                        if debug and step is snpguest_push and sr.result == "pass":
+                            snpguest_ok_result = run_guest_step(_SNPGUEST_OK_STEP, launch.profile)
                     elif launch is not None:
                         sr = run_guest_pull_step(step, launch.profile, artifact_dir)
             elif step.kind == "callable":
@@ -645,6 +703,10 @@ def execute_test(
                     guest_journal=journal_for_log,
                     process_id=pid_for_log,
                 )
+                if snpguest_ok_result is not None:
+                    step_logger.log_step(_SNPGUEST_OK_STEP, snpguest_ok_result, guest_id=guest_id)
+                    if snpguest_ok_result.result == "pass" and snpguest_ok_result.stdout:
+                        step_logger.write_snpguest_ok_json(snpguest_ok_result.stdout)
 
             _flush(_step_result_line(sr, is_last))
 
@@ -877,8 +939,8 @@ def main(argv: list[str] | None = None) -> int:
     for tool in (SNPHOST, SNPGUEST):
         _flush(_format_tool_line(tool, environment))
     if is_overridden(SNPGUEST):
-        _flush("   Note:   --snpguest-path applies to host-side steps only; "
-               "guest steps use the snpguest in the guest image")
+        _flush(f"   Note:   --snpguest-path is copied to {_GUEST_SNPGUEST_PATH} "
+               "in each guest after launch")
     _flush("")
 
     _print_host_changes_notice(manifest_entries, args.allow_host_changes)

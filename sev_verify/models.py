@@ -12,7 +12,9 @@ from typing import Any, Literal, get_args
 StepSeverity = Literal["setup", "required", "info"]
 StepType = StepSeverity
 
-StepKind = Literal["vm_launch", "vm_stop", "host", "guest", "guest_pull", "callable"]
+StepKind = Literal[
+    "vm_launch", "vm_stop", "host", "guest", "guest_pull", "guest_push", "callable",
+]
 
 Scope = Literal["host", "guest", "mixed"]
 
@@ -52,7 +54,7 @@ class BaseStep:
     """One executable step returned from :func:`steps` (built via :class:`Step`).
 
     ``kind`` selects which of ``command`` / ``handler`` / ``guest_src``+``host_dest``
-    are meaningful; :meth:`__post_init__` enforces that only the right fields are set.
+    / ``host_src``+``guest_dest`` are meaningful; :meth:`__post_init__` enforces that only the right fields are set.
     """
 
     name: str
@@ -67,6 +69,9 @@ class BaseStep:
     args: dict[str, Any] = field(default_factory=dict)
     guest_src: str = ""
     host_dest: str = ""
+    # Source (host) and destination (guest) paths for guest_push steps.
+    host_src: str = ""
+    guest_dest: str = ""
     # Guest identifier for vm_launch steps (used in debug log directory names).
     # If not set, defaults to a generated UUID.
     guest_id: str = ""
@@ -149,6 +154,20 @@ class BaseStep:
                 raise ValueError(
                     f"Step {self.name!r}: guest_pull steps must not set command, handler, or guest_id"
                 )
+        elif self.kind == "guest_push":
+            if not self.host_src:
+                raise ValueError(
+                    f"Step {self.name!r}: guest_push steps require host_src (path on host)"
+                )
+            if not self.guest_dest:
+                raise ValueError(
+                    f"Step {self.name!r}: guest_push steps require guest_dest (path on guest)"
+                )
+            if self.command or self.handler or self.guest_src or self.host_dest or self.guest_id:
+                raise ValueError(
+                    f"Step {self.name!r}: guest_push steps must not set command, handler, "
+                    f"guest_src, host_dest, or guest_id"
+                )
         elif self.kind == "callable":
             if not self.handler:
                 raise ValueError(
@@ -164,6 +183,10 @@ class BaseStep:
         if self.kind != "callable" and self.args:
             raise ValueError(
                 f"Step {self.name!r}: only callable steps may set args"
+            )
+        if self.kind != "guest_push" and (self.host_src or self.guest_dest):
+            raise ValueError(
+                f"Step {self.name!r}: only guest_push steps may set host_src/guest_dest"
             )
 
         _validate_expected_result_format(self.name, self.expected_result)
@@ -220,6 +243,14 @@ class Step:
             kind="guest_pull",
             guest_src=guest_src,
             host_dest=host_dest,
+            **self._common(),
+        )
+
+    def guest_push(self, host_src: str, guest_dest: str) -> BaseStep:
+        return BaseStep(
+            kind="guest_push",
+            host_src=host_src,
+            guest_dest=guest_dest,
             **self._common(),
         )
 
@@ -300,6 +331,21 @@ class Step:
         return cls(
             name=name, type=type, expected_result=expected_result, timeout=timeout
         ).guest_pull(guest_src, host_dest)
+
+    @classmethod
+    def for_guest_push(
+        cls,
+        name: str,
+        type: StepSeverity,
+        host_src: str,
+        guest_dest: str,
+        *,
+        expected_result: str = "exit_code:0",
+        timeout: int = 10,
+    ) -> BaseStep:
+        return cls(
+            name=name, type=type, expected_result=expected_result, timeout=timeout
+        ).guest_push(host_src, guest_dest)
 
     @classmethod
     def for_callable(
