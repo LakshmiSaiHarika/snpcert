@@ -23,3 +23,6 @@ images/.tags
 
 results/
 artifacts/
+
+# Project-local dispatch, installed by .claude/skills/setup-dispatch
+/.dispatch/
